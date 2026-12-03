@@ -147,10 +147,11 @@ def ground_state(cfg, grid, cutoff, root, device):
 
 
 def check_ground_state(cfg, grid, psi_cpu, *, periodic=False):
-    rho = torch.abs(psi_cpu)**2
+    psi = psi_cpu.to(grid.device)          # grid axes live on the device
+    rho = torch.abs(psi)**2
     peak = rho.max().item()
-    m = grid.second_moments(psi_cpu).numpy()
-    xi = grid.healing_length(psi_cpu)
+    m = grid.second_moments(psi).cpu().numpy()
+    xi = grid.healing_length(psi)
     print(f"  <x2>,<y2>,<z2> = {m[0]:.4f}, {m[1]:.4f}, {m[2]:.4f} l^2   "
           f"peak density {peak:.3e}")
     if not periodic:
