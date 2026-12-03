@@ -9,7 +9,7 @@ import math
 from abc import ABC, abstractmethod
 
 import torch
-from ramps import Ramp
+from .ramps import Ramp
 
 
 class Potential(ABC):
@@ -124,22 +124,65 @@ class ZeroPotential(Potential):
         return self._V
 
 
-def make_potential(cfg, grid, gamma) -> Potential:
-    """Build the trap for one evolution."""
+class OpticalLattice(Potential):
+    """Static optical lattice, in oscillator units:
+
+        V = s * E_R * sum_{i in axes} sin^2(pi x_i / d)
+
+    d is the lattice spacing (sites at x_i = n d), E_R = (pi l / d)^2 / 2 is the
+    recoil energy of the lattice light in hbar*omega, and s is the depth in
+    units of E_R. The density modulation it imprints sits at k = 2 pi / d.
+
+    On a periodic grid the box 2*up must hold a whole number of sites, or the
+    potential has a seam at the boundary; config validation enforces that.
+    """
+
+    def __init__(self, grid, depth, spacing_u, axes):
+        self.depth, self.spacing_u, self.axes = depth, spacing_u, axes
+        self.E_R = 0.5 * (math.pi / spacing_u)**2
+        coords = {"x": grid.ux3, "y": grid.uy3, "z": grid.uz3}
+        V = torch.zeros((1, 1, 1), dtype=grid.real_dtype, device=grid.device)
+        for a in axes:
+            V = V + torch.sin(math.pi * coords[a] / spacing_u)**2
+        self._V = depth * self.E_R * V
+
+    def __call__(self, t):
+        return self._V
+
+
+def make_potential(cfg, grid, gamma=None, *, stage="real") -> Potential:
+    """Build the trap for one stage of the simulation.
+
+    stage="imag": the ground-state search. Uses imag_gamma and drops EVERY time
+        dependence (trap modulation, gamma modulation, box squeeze): those are
+        real-time drives, and none of them is in the ground-state cache key.
+    stage="real": uses gamma and applies the drives.
+
+    `gamma` overrides the stage's default anisotropy (kept for old callers).
+    """
+    if stage not in ("real", "imag"):
+        raise ValueError(f"stage must be 'real' or 'imag', got {stage!r}")
+    imag = stage == "imag"
+    if gamma is None:
+        gamma = cfg.imag_gamma if imag else cfg.gamma
+
     if cfg.trap_kind == "none":
-        return ZeroPotential(grid)    
+        return ZeroPotential(grid)
+    if cfg.trap_kind == "lattice":
+        return OpticalLattice(grid, cfg.lattice_depth, cfg.lattice_spacing / cfg.l,
+                              cfg.lattice_axes)
     if cfg.trap_kind == "box":
         ramp = None
-        if cfg.box_squeeze != "none":
+        if cfg.box_squeeze != "none" and not imag:
             ramp = Ramp(cfg.box_squeeze, start=cfg.box_squeeze_start / cfg.tau,
                         duration=cfg.box_squeeze_time / cfg.tau)
         return BoxPotential(grid, cfg.box_L_perp, cfg.box_L_z, cfg.box_height,
                             cfg.box_width, ramp=ramp, squeeze_to=cfg.box_squeeze_to)
 
-    if cfg.gamma_mod_amp != 0.0:
+    if cfg.gamma_mod_amp != 0.0 and not imag:
         trap = GammaModulatedTrap(grid, gamma, cfg.gamma_mod_amp, cfg.gamma_mod_freq)
     else:
         trap = HarmonicTrap(grid, gamma)
-    if cfg.modulation_amp == 0.0:
+    if cfg.modulation_amp == 0.0 or imag:
         return trap
     return ModulatedHarmonicTrap(trap, cfg.modulation_amp, cfg.modulation_freq)

@@ -46,7 +46,7 @@ def ramp_residual(kind, duration, mode_freq, *, n=20001):
     duration in seconds; mode_freq in rad/s, e.g. sqrt(2) * cfg.omega for the
     quadrupole mode of an isotropic Thomas-Fermi condensate.
     """
-    from ramps import Ramp
+    from .ramps import Ramp
     if kind == "quench":
         return 1.0
     trap = getattr(np, "trapezoid", None) or np.trapz     # numpy 2 renamed it

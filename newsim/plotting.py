@@ -105,22 +105,77 @@ def standard_set(arrays, *, out_dir=None, gif_fps=2, scale="linear") -> dict:
         figs["modes_kz"] = mode_spectrogram(arrays["kz_axis"], t,
                                             arrays["kz_amplitudes"], title="kz spectrum")
 
-    gif_paths = dict()
+    gif_paths = {}
     if "frames_xy" in arrays and out_dir is not None:
-        frame_times = arrays["frame_times"]
-        gif_paths = dict()
-        out = Path(out_dir); out.mkdir(parents=True, exist_ok=True)
-        X, Y = np.meshgrid(arrays["x_axis"], arrays["x_axis"], indexing="ij")
-        X2, Z = np.meshgrid(arrays["x_axis"], arrays["z_axis"], indexing="ij")
-        gif_paths["gif_xy"] = animate_density(arrays["frames_xy"], X, Y, frame_times,
-                                         path=out / "density_xy.gif",
-                                         title="XY column density",
-                                         x_label="x/l", y_label="y/l", fps=gif_fps, scale=scale)
-        gif_paths["gif_xz"] = animate_density(arrays["frames_xz"], X2, Z, frame_times,
-                                         path=out / "density_xz.gif",
-                                         title="XZ column density",
-                                         x_label="x/l", y_label="z/l", fps=gif_fps, scale=scale)
+        gif_paths = density_gifs(arrays, out_dir, scale=scale, fps=gif_fps)
     return figs, gif_paths
+
+
+def _frame_times(arrays, n):
+    if "frame_times" in arrays:
+        return arrays["frame_times"]
+    return np.linspace(0, arrays["times"][-1], n)
+
+
+def _plane(arrays, plane):
+    """(frames, horizontal axis, vertical axis) for 'xy' or 'xz'."""
+    x = arrays["x_axis"]
+    return arrays[f"frames_{plane}"], x, (x if plane == "xy" else arrays["z_axis"])
+
+
+def density_gifs(arrays, out_dir, *, scale="power", fps=15, planes=("xy", "xz"),
+                 prefix="", title=""):
+    """Column-density GIFs, one per plane, written to out_dir/<prefix>density_<plane>.gif.
+    Colour scale is fixed over the whole run so frames are comparable."""
+    out = Path(out_dir); out.mkdir(parents=True, exist_ok=True)
+    paths = {}
+    for plane in planes:
+        if f"frames_{plane}" not in arrays:
+            continue
+        F, h, v = _plane(arrays, plane)
+        H, V = np.meshgrid(h, v, indexing="ij")
+        paths[f"gif_{plane}"] = animate_density(
+            F, H, V, _frame_times(arrays, len(F)), path=out / f"{prefix}density_{plane}.gif",
+            title=f"{title}{plane.upper()} column density",
+            x_label=f"{plane[0]}/l", y_label=f"{plane[1]}/l", fps=fps, scale=scale)
+    return paths
+
+
+def difference_gif(arrays_g2, arrays_ctl, path, *, plane="xz", zoom=None, fps=15):
+    """GIF of (g2 run - control run) column density, each frame scaled to its
+    own peak so the pattern stays visible; the peak is printed in the title so
+    the amplitude is not lost. The two runs must share grid and frame times."""
+    from matplotlib.animation import FuncAnimation
+    from matplotlib.colors import Normalize
+
+    A, h, v = _plane(arrays_g2, plane)
+    B, _, _ = _plane(arrays_ctl, plane)
+    n = min(len(A), len(B))
+    D = A[:n].astype(np.float64) - B[:n]
+    t = _frame_times(arrays_g2, n)
+    if zoom:
+        hi, vi = np.abs(h) < zoom, np.abs(v) < zoom
+        D, h, v = D[:, hi][:, :, vi], h[hi], v[vi]
+    H, V = np.meshgrid(h, v, indexing="ij")
+
+    fig, ax = plt.subplots(figsize=(5.5, 5))
+    im = ax.pcolormesh(H, V, D[0], cmap="RdBu_r", shading="auto",
+                       norm=Normalize(-1, 1))
+    ax.set_aspect("equal", "box")
+    ax.set_xlabel(f"{plane[0]}/l"); ax.set_ylabel(f"{plane[1]}/l")
+    ttl = ax.set_title("")
+    fig.colorbar(im, ax=ax, label="(g2 - control) / peak of frame")
+
+    def update(k):
+        s = float(np.abs(D[k]).max())
+        im.set_array((D[k] / s if s > 0 else D[k]).ravel())
+        ttl.set_text(f"t = {t[k]*1e3:.2f} ms    peak {s:.2e}")
+        return im, ttl
+
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    FuncAnimation(fig, update, frames=n, blit=False).save(path, writer="pillow", fps=fps)
+    plt.close(fig)
+    return Path(path)
 
 
 def save_set(figs: dict, directory, *, dpi=300, close=True):

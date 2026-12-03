@@ -10,7 +10,7 @@ from abc import ABC, abstractmethod
 
 import torch
 
-from ramps import Ramp
+from .ramps import Ramp
 
 
 class InteractionTerm(ABC):

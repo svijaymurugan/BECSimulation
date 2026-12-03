@@ -6,11 +6,11 @@ import json
 import math
 from dataclasses import dataclass, asdict, fields
 from pathlib import Path
-from ramps import RAMP_KINDS
+from .ramps import RAMP_KINDS
 
 import scipy.constants as const
 
-from cutoff import CUTOFFS       # the registry IS the list of valid names
+from .cutoff import CUTOFFS       # the registry IS the list of valid names
 
 HBAR = const.hbar
 
@@ -86,6 +86,11 @@ class SimulationConfig:
     box_squeeze_start: float = 0.0 # s
     box_squeeze_time: float = 0.0  # s
     box_squeeze_to: float = 1.0    # final box size as a fraction of the initial
+
+    # --- optical lattice (trap_kind="lattice"): V = s E_R sum sin^2(pi x_i / d) ---
+    lattice_depth: float = 0.0     # s, in units of the recoil energy E_R
+    lattice_spacing: float = 1e-6  # d, m (sites at x_i = n d; density modulated at 2 pi/d)
+    lattice_axes: str = "z"        # which axes carry a lattice: "z", "x", "xz", "xyz", ...
 
     @property
     def nz(self) -> int:
@@ -224,9 +229,24 @@ class SimulationConfig:
         if self.gamma_mod_amp != 0.0 and self.gamma_mod_freq <= 0:
             bad.append("gamma_mod_amp is set but gamma_mod_freq is not")
 
-        if self.trap_kind not in ("harmonic", "box", "none"):
-            bad.append(f"trap_kind must be 'harmonic', 'box' or 'none', "
+        if self.trap_kind not in ("harmonic", "box", "none", "lattice"):
+            bad.append(f"trap_kind must be 'harmonic', 'box', 'none' or 'lattice', "
                        f"got {self.trap_kind!r}")
+        if self.trap_kind == "lattice":
+            if self.lattice_depth < 0:
+                bad.append(f"lattice_depth must be >= 0, got {self.lattice_depth}")
+            if self.lattice_spacing <= 0:
+                bad.append(f"lattice_spacing must be positive, got {self.lattice_spacing}")
+            elif not self.lattice_axes or set(self.lattice_axes) - set("xyz") \
+                    or len(set(self.lattice_axes)) != len(self.lattice_axes):
+                bad.append(f"lattice_axes must be distinct letters from 'xyz', "
+                           f"got {self.lattice_axes!r}")
+            else:
+                sites = 2 * self.up / self.lattice_spacing
+                if abs(sites - round(sites)) > 1e-6:
+                    bad.append(f"the periodic box 2*up = {2*self.up:g} m holds "
+                               f"{sites:.4f} lattice sites; it must be a whole number "
+                               f"or the lattice has a seam at the boundary")
         if self.trap_kind == "box":
             for nm in ("box_L_perp", "box_L_z", "box_height"):
                 if getattr(self, nm) <= 0:
@@ -256,6 +276,9 @@ class SimulationConfig:
         if self.trap_kind != "harmonic":
             payload["box"] = (self.trap_kind, self.box_L_perp, self.box_L_z,
                               self.box_height, self.box_width)
+        if self.trap_kind == "lattice":
+            payload["lattice"] = (self.lattice_depth, self.lattice_spacing,
+                                  self.lattice_axes)
         if self.g2_ramp != "none":
             payload["a02_ground_state"] = self.a02_initial
         blob = json.dumps(payload, sort_keys=True)
@@ -298,7 +321,8 @@ class SimulationConfig:
 
         L.append("\nScales")
         L.append(row("oscillator length l", self.l * 1e6, "um"))
-        L.append(row("trap period tau", self.tau * 1e3, "ms"))
+        L.append(row("time unit 1/omega", self.tau * 1e3, "ms",
+                     f"(trap period {2 * math.pi * self.tau * 1e3:.4g} ms)"))
         L.append(row("G0", self.G0, "", "contact, unitless"))
         L.append(row("G2", self.G2, "", "quadrupole, unitless"))
 
@@ -317,6 +341,14 @@ class SimulationConfig:
         L.append(row("steps", self.time_steps))
         L.append(row("dt", self.dt * 1e6, "us", f"= {self.dtau:.4g} tau"))
         L.append(row("z anisotropy gamma", self.gamma))
+        if self.trap_kind != "harmonic":
+            L.append(row("trap", self.trap_kind))
+        if self.trap_kind == "lattice":
+            E_R = 0.5 * (math.pi * self.l / self.lattice_spacing)**2
+            L.append(row("lattice", f"{self.lattice_axes}", "",
+                         f"d = {self.lattice_spacing*1e6:.4g} um, s = {self.lattice_depth:g} E_R, "
+                         f"E_R = {E_R:.3g} hbar*omega, "
+                         f"{2*self.up/self.lattice_spacing:.0f} sites"))
         if self.modulation_amp:
             L.append(row("modulation", self.modulation_amp, "",
                             f"at {self.modulation_freq:.4g} (unitless)"))

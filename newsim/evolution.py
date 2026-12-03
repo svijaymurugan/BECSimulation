@@ -69,12 +69,11 @@ class Evolution(ABC):
 
     # ---- the algorithm: written ONCE, never subclassed ----
     def run(self, psi):
-
-        #if len(self.recorder._rows)>0:
-        #    raise RuntimeError(
-        #        f"This Recorder already holds {len(self.recorder)} rows from a "
-        #        f"previous run. Build a fresh Recorder for each run - re-run the "
-        #        f"cell that constructs it, not just the cell that calls run().")
+        if self.recorder._rows:
+            raise RuntimeError(
+                f"This Recorder already holds {len(self.recorder._rows)} rows from a "
+                f"previous run. Build a fresh Recorder for each run - re-run the "
+                f"cell that constructs it, not just the cell that calls run().")
 
         dtau = self.dtau
         KE = 0.5 * self.grid.K2
@@ -84,22 +83,29 @@ class Evolution(ABC):
         static = self.potential.is_static
         V = self.potential(0.0)
         exp_V = torch.exp(self.phase * V * (dtau / 2))
+        V_next, exp_V_next = V, exp_V
 
+        report_every = max(1, self.max_steps // 10)
         i = -1
         start_time = time.perf_counter()
         mid_time = start_time
         for i in range(self.max_steps):
-            if not static:                       # finding 12: skipped entirely
-                V = self.potential(i * dtau)     #   when the trap is static
-                exp_V = torch.exp(self.phase * V * (dtau / 2))
+            t = i * dtau
+            if not static:
+                # Time-dependent Strang splitting: the first half-kick uses V(t),
+                # the second V(t + dtau). V(t + dtau) is reused as the next step's
+                # first half, so this costs one potential build per step, as before.
+                V_next = self.potential(t + dtau)
+                exp_V_next = torch.exp(self.phase * V_next * (dtau / 2))
 
             measure = (i % self.measure_every == 0)
-            psi, energies = self.step(psi, V, exp_V, exp_K, dtau, measure=measure, t = i * dtau)
+            psi, energies = self.step(psi, V, exp_V, exp_K, dtau, measure=measure,
+                                      t=t, exp_V_end=exp_V_next)
             psi = self.after_step(psi, i)
+            V, exp_V = V_next, exp_V_next
 
             if measure:
                 self.recorder.record_energies(energies)
-            
 
             for monitor in self.monitors:
                 monitor.check(psi, i, self)
@@ -107,8 +113,8 @@ class Evolution(ABC):
             if self.should_stop(i):
                 break
 
-            if i % (self.max_steps//10) == 0:
-                print(f"{i/self.max_steps * 100} % Completed: {(time.perf_counter() - mid_time)/60:.1f} min elapsed, Total time: {(time.perf_counter() - start_time)/60:.1f} min")
+            if i % report_every == 0:
+                print(f"{i/self.max_steps * 100:.0f} % Completed: {(time.perf_counter() - mid_time)/60:.1f} min elapsed, Total time: {(time.perf_counter() - start_time)/60:.1f} min")
                 mid_time = time.perf_counter()
 
         self.steps_taken = i + 1
@@ -116,12 +122,20 @@ class Evolution(ABC):
         return psi
 
     #@torch.compile
-    def step(self, psi, V, exp_V, exp_K, dtau, t, measure=True):
-        """One symmetric split step. No branch on real vs imaginary anywhere:
-        the difference is carried entirely by `self.phase`."""
+    def step(self, psi, V, exp_V, exp_K, dtau, t, measure=True, exp_V_end=None):
+        """One symmetric split step from t to t + dtau. No branch on real vs
+        imaginary anywhere: the difference is carried entirely by `self.phase`.
+
+        V and exp_V belong to time t (the measurement and the first half-kick);
+        exp_V_end to t + dtau (the second half-kick). The interaction fields are
+        likewise evaluated at t and t + dtau. For a static Hamiltonian both ends
+        are the same objects, so this is the plain Strang step.
+        """
         grid = self.grid
         half = dtau / 2
         energies = None
+        if exp_V_end is None:
+            exp_V_end = exp_V
 
         if measure:
             density = torch.abs(psi)**2
@@ -141,7 +155,7 @@ class Evolution(ABC):
             self.recorder.record_waist(psi)
             self.recorder.record_frames(psi)
 
-        # --- first half step in position space ---
+        # --- first half step in position space, at t ---
         psi = psi * exp_V
 
         fields = [term.field(psi, t) for term in self.terms]
@@ -155,14 +169,12 @@ class Evolution(ABC):
             self.recorder.record_probe(psi_k)
 
         psi_k = psi_k * exp_K
-        #energies["kinetic"] = (torch.sum(self.KE * torch.abs(psi_k)**2)
-        #                       * grid.dV / grid.n_points) / norm  # Phase B seam - see finding 04
         psi = torch.fft.ifftn(psi_k)
         del psi_k
 
-        # --- second half step in position space ---
-        psi = psi * exp_V
-        fields = [term.field(psi, t) for term in self.terms]
+        # --- second half step in position space, at t + dtau ---
+        psi = psi * exp_V_end
+        fields = [term.field(psi, t + dtau) for term in self.terms]
         psi = self._apply_terms(psi, fields, half)
 
         return psi, energies

@@ -6,17 +6,17 @@ import torch
 from pathlib import Path
 
 import torch
-from config import SimulationConfig 
-from grid import Grid
-from cutoff import make_cutoff 
-from interactions import make_terms
-from potentials import make_potential 
-from evolution import RealTimeEvolution, ImaginaryTimeEvolution
-from diagnostics import Recorder, NormMonitor
-import storage, plotting
+from newsim.config import SimulationConfig 
+from newsim.grid import Grid
+from newsim.cutoff import make_cutoff 
+from newsim.interactions import make_terms
+from newsim.potentials import make_potential 
+from newsim.evolution import RealTimeEvolution, ImaginaryTimeEvolution
+from newsim.diagnostics import Recorder, NormMonitor
+from newsim import storage, plotting
 from dataclasses import replace
-from ramps import Ramp, RAMP_KINDS
-from interactions import RampedTerm, ContactTerm
+from newsim.ramps import Ramp, RAMP_KINDS
+from newsim.interactions import RampedTerm, ContactTerm
 
 HBAR = 1.054571817e-34
 
@@ -224,6 +224,84 @@ def test_ramped_g2_acts_on_the_wavefunction():
     diff = (torch.abs(psi_on - psi_off).max()
             / torch.abs(psi_off).max()).item()
     assert diff > 1e-6, f"g2 changed psi by only {diff:.1e} - is it in the propagation?"
+
+
+
+# ---------------- pipeline guards ----------------
+
+def test_ite_potential_ignores_drives():
+    """The ground-state search must see a static trap: modulation, gamma
+    modulation and box squeezing are real-time drives, and none of them is in
+    the ground-state cache key."""
+    for over in (dict(modulation_amp=0.1, modulation_freq=2.0),
+                 dict(gamma_mod_amp=0.1, gamma_mod_freq=1.4),
+                 dict(trap_kind="box", box_squeeze="linear", box_squeeze_time=1e-3,
+                      box_squeeze_to=0.8)):
+        cfg = small(**over)
+        grid = Grid(cfg, "cpu")
+        assert make_potential(cfg, grid, stage="imag").is_static, over
+        assert not make_potential(cfg, grid, stage="real").is_static, over
+        undriven = small(**{k: v for k, v in over.items() if k == "trap_kind"})
+        assert undriven.ground_state_key() == cfg.ground_state_key(), over
+
+
+def test_recorder_reuse_raises():
+    cfg = small(time_steps=20)
+    grid, ev, rec = build(cfg, "real")
+    ev.run(grid.gaussian())
+    try:
+        ev.run(grid.gaussian())
+    except RuntimeError:
+        return
+    raise AssertionError("re-running with a used Recorder should raise")
+
+
+def test_time_dependent_step_is_second_order():
+    """With a modulated trap the splitting must stay O(dtau^2): the second
+    half-kick uses V(t + dtau). Error against a fine reference must fall ~4x
+    per halving (it fell ~2x when both half-kicks used V(t))."""
+    def final(steps):
+        cfg = small(N=16, up=6e-6, include_g0=True, modulation_amp=0.3,
+                    modulation_freq=3.0, ev_time=2e-3, time_steps=steps)
+        grid, ev, _ = build(cfg, "real")
+        return ev.run(grid.gaussian())
+    ref = final(1600)
+    errs = [torch.abs(final(n) - ref).max().item() for n in (50, 100, 200)]
+    ratios = [errs[0] / errs[1], errs[1] / errs[2]]
+    assert all(3.3 < r < 4.7 for r in ratios), f"errors {errs}, ratios {ratios}"
+
+
+def test_lattice_potential():
+    cfg = small(trap_kind="lattice", lattice_axes="z", lattice_spacing=1.5e-6,
+                lattice_depth=4.0)                      # 2*up = 15 um = 10 sites
+    grid = Grid(cfg, "cpu")
+    V = make_potential(cfg, grid).__call__(0.0)
+    E_R = 0.5 * (math.pi * cfg.l / cfg.lattice_spacing)**2
+    assert V.shape == (1, 1, cfg.nz)                    # depends on z only
+    assert math.isclose(V.max().item(), 4.0 * E_R, rel_tol=1e-2)
+    assert V.min().item() < 1e-9 * E_R + 1e-12          # a site sits on a grid point
+    # periodic: the value just past the last grid point equals the first
+    d = cfg.lattice_spacing / cfg.l
+    z_next = grid.uz[-1] + grid.dzu
+    assert math.isclose(4.0 * E_R * math.sin(math.pi * z_next / d)**2,
+                        V[0, 0, 0].item(), abs_tol=1e-9)
+    # lattice parameters are part of the ground-state identity
+    assert cfg.ground_state_key() != replace(cfg, lattice_depth=5.0).ground_state_key()
+    assert cfg.ground_state_key() != replace(cfg, lattice_axes="x").ground_state_key()
+    # a non-integer number of sites is rejected
+    try:
+        small(trap_kind="lattice", lattice_spacing=1.4e-6, lattice_depth=1.0)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("non-integer site count should be rejected")
+
+
+def test_studies_import_and_validate():
+    """Every study module imports and builds valid configs (no GPU needed)."""
+    from newsim.studies import modulated_unstable, lattice_periodic
+    for mod in (modulated_unstable, lattice_periodic):
+        assert mod.RUNS and callable(mod.main)
 
 '''
 cfg = small(include_g0=True, include_g2=False, a02=0.0, up=2.0e-5, N=64)
