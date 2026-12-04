@@ -12,30 +12,48 @@ FORMAT_VERSION = 1
 
 
 # ---------------- ground-state cache ----------------
+#
+# Stored as a plain .npz (no pickle), so a cache file does not depend on the
+# torch version that wrote it, and written atomically (temp file, then rename),
+# so a session that dies mid-write - or a Drive copy still syncing - never
+# leaves a half-written file under the real name.
+
+FORMAT_VERSION_GS = 2
+
+
+def _atomic_savez(path, compressed=False, **arrays):
+    path = Path(path)
+    tmp = path.with_name(path.stem + ".partial.npz")
+    (np.savez_compressed if compressed else np.savez)(tmp, **arrays)
+    tmp.replace(path)
+
 
 def ground_state_path(cfg, root="storage") -> Path:
     """Short, unique, and meaningless to a human - which is fine, because the
     file carries its own description inside."""
-    return Path(root) / f"ground_state_{cfg.ground_state_key()}.pt"
+    return Path(root) / f"ground_state_{cfg.ground_state_key()}.npz"
 
 
 def save_ground_state(path, psi, cfg, *, converged, final_energy, steps):
     Path(path).parent.mkdir(parents=True, exist_ok=True)
-    torch.save({
-        "format_version": FORMAT_VERSION,
-        "psi":            psi.cpu(),
+    meta = {
+        "format_version": FORMAT_VERSION_GS,
         "config":         cfg.to_dict(),
         "config_key":     cfg.ground_state_key(),
         "converged":      bool(converged),
         "final_energy":   float(final_energy),
         "steps":          int(steps),
         "created":        datetime.now().isoformat(timespec="seconds"),
-    }, path)
+    }
+    _atomic_savez(path, psi=psi.detach().cpu().numpy(),
+                  meta_json=np.array(json.dumps(meta, default=str)))
 
 
 def load_ground_state(path, cfg, device, *, require_converged=True):
     """Load and VERIFY. A filename is a hint; the payload is the truth."""
-    payload = torch.load(path, map_location=device, weights_only=False)
+    with np.load(path, allow_pickle=False) as data:
+        payload = json.loads(str(data["meta_json"]))
+        psi = torch.from_numpy(data["psi"].copy())
 
     if payload.get("config_key") != cfg.ground_state_key():
         raise ValueError(
@@ -50,7 +68,8 @@ def load_ground_state(path, cfg, device, *, require_converged=True):
             f"({payload.get('steps')} steps, E = {payload.get('final_energy')}). "
             f"Delete it and rerun with a larger imag_max_steps.")
 
-    return payload["psi"].to(device), payload
+    payload["psi"] = psi
+    return psi.to(device), payload
 
 
 # ---------------- run output ----------------
@@ -140,7 +159,7 @@ def save_run(directory, cfg, grid, recorder, *, description="",
     if extras:
         arrays.update(extras)
 
-    np.savez_compressed(path, **arrays)
+    _atomic_savez(path, compressed=True, **arrays)
     return path
 
 

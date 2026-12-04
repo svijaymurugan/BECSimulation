@@ -117,10 +117,15 @@ def ground_state(cfg, grid, cutoff, root, device):
     trap), from the cache when the physics matches. Returned on the CPU."""
     path = storage.ground_state_path(cfg, root=Path(root) / "ground_states")
     if path.exists():
-        psi, meta = storage.load_ground_state(path, cfg, "cpu")
-        print(f"  ground state from cache: E = {meta['final_energy']:.8f}, "
-              f"{meta['steps']} steps ({path.name})")
-        return psi
+        try:
+            psi, meta = storage.load_ground_state(path, cfg, "cpu")
+        except Exception as e:           # truncated / unreadable file: recompute
+            warnings.warn(f"could not read cached ground state {path.name} "
+                          f"({type(e).__name__}: {e}); recomputing it.", RuntimeWarning)
+        else:
+            print(f"  ground state from cache: E = {meta['final_energy']:.8f}, "
+                  f"{meta['steps']} steps ({path.name})")
+            return psi
 
     terms = make_terms(cfg, grid, cutoff, stage="imag")
     names = [t.name for t in terms]

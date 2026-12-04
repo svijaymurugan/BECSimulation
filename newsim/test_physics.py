@@ -330,3 +330,26 @@ for dtau in (5e-3, 2.5e-3, 1.25e-3, 6.25e-4):
     e, c = rec.energies()[-1], rec.columns
     K, V, I = (e[c.index(n)] for n in ("kinetic", "potential", "g0 (contact)"))
     print(f"dtau={dtau:.2e}  K={K:.6f}  residual/V={abs(2*K-2*V+3*I)/V:.3e}")'''
+
+def test_ground_state_cache_roundtrip_and_recovery(tmp_path):
+    """The cache is pickle-free and atomic; an unreadable file is recomputed,
+    not fatal (a Drive copy of a file still being written looks like this)."""
+    import warnings
+    from newsim.studies.common import ground_state
+    cfg = small(include_g0=True, imag_max_steps=4000, tolerance=1e-8)
+    grid = Grid(cfg, "cpu")
+    cutoff = make_cutoff(cfg, grid)
+
+    psi = ground_state(cfg, grid, cutoff, tmp_path, "cpu")
+    path = storage.ground_state_path(cfg, root=tmp_path / "ground_states")
+    assert path.exists() and not list(path.parent.glob("*.partial*"))
+    again, meta = storage.load_ground_state(path, cfg, "cpu")
+    assert torch.equal(again, psi) and meta["converged"]
+
+    path.write_bytes(path.read_bytes()[:1000])          # truncate it
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        psi2 = ground_state(cfg, grid, cutoff, tmp_path, "cpu")
+    assert any("recomputing" in str(x.message) for x in w)
+    assert torch.allclose(psi2, psi)
+    storage.load_ground_state(path, cfg, "cpu")         # rewritten and readable
