@@ -20,6 +20,11 @@ which pairs every run with an a02 = 0 control from the same ground state and
 writes `<out>/<study>/<label>/{g2,ctl}/run.npz` plus `<label>/gifs/*.gif`
 (density GIFs per run, and a (g2 − control) difference GIF). Ground states are
 cached in `<out>/ground_states/`. Finished pairs are skipped, so runs resume.
+`run_study(..., separate_ground_states=True)` starts each run from its own
+ground state (g2 on / off) instead of quenching g2 — use it when beta < 1 and a
+quench transient would be as large as the g2 effect. `seed_amp` adds the same
+band-limited noise to both runs' psi_0 (a stand-in for quantum fluctuations,
+so an instability needs ~12 e-folds, not ~35 from round-off).
 The package uses relative imports; install with `pip install -e .` (the old
 notebooks that `%cd newsim` and import flat modules no longer work).
 Notebooks are thin drivers that clone the repo and call `main()`; they must
@@ -48,6 +53,14 @@ xi       = 1 / sqrt(2 * G0 * rho)           # healing length
 chi      = 4 * rho * G2                     # instability parameter
 ```
 
+- The depletion note writes this as `beta = 16 sqrt(5) pi n a02 = (2/3) chi`
+  (n in m^-3). `newsim/depletion.py` evaluates its Bogoliubov depletion
+  `n_ex/n` with `Lam = 1/r0`, the PHYSICAL range (r0 ~ 1-10 nm), not the
+  simulation cutoff; the GPE has no quantum depletion, so this is an analytic
+  check of its premise. Target: `n_ex/n < 0.01` with r0 = 10 nm, which forces
+  beta < ~0.1 at our densities — so a valid-depletion run cannot be
+  spontaneously unstable; instabilities there must be driven (parametric).
+  It is undefined for beta > 1 (unstable modes have no stationary occupation).
 - Instability requires `chi > 3/2`. This threshold is independent of `g0` and
   of `k`.
 - Above threshold the unstable band is `k_on < k < k_c` with

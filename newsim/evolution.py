@@ -146,6 +146,7 @@ class Evolution(ABC):
             psi_k_meas = torch.fft.fftn(psi)
             energies["kinetic"] = (0.5 * torch.sum(grid.K2 * torch.abs(psi_k_meas)**2)
                                    * grid.dV / self.ke_divisor)
+            self.recorder.record_kspace(psi_k_meas)
             # sum in the original order: ((KE + pot) + g0) + g2
             total = energies["kinetic"] + energies["potential"]
             for term in self.terms:

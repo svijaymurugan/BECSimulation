@@ -91,6 +91,13 @@ class SimulationConfig:
     lattice_depth: float = 0.0     # s, in units of the recoil energy E_R
     lattice_spacing: float = 1e-6  # d, m (sites at x_i = n d; density modulated at 2 pi/d)
     lattice_axes: str = "z"        # which axes carry a lattice: "z", "x", "xz", "xyz", ...
+    lattice_mod_amp: float = 0.0   # depth s(t) = s (1 + A sin(w t)), 0 <= A <= 1 (real time only)
+    lattice_mod_freq: float = 0.0  # w, units of omega
+
+    # --- seed for instabilities (added to psi_0 AFTER the ground state; real time only) ---
+    seed_amp: float = 0.0          # rms of the added noise: its norm is seed_amp**2 of psi's
+    seed_kmax: float | None = None # m^-1: noise only at |k| < seed_kmax (None = cutoff_kc)
+    seed_rng: int = 0              # RNG seed, so a run and its control get the same noise
 
     @property
     def nz(self) -> int:
@@ -247,6 +254,18 @@ class SimulationConfig:
                     bad.append(f"the periodic box 2*up = {2*self.up:g} m holds "
                                f"{sites:.4f} lattice sites; it must be a whole number "
                                f"or the lattice has a seam at the boundary")
+        if self.trap_kind != "harmonic" and (self.modulation_amp or self.gamma_mod_amp):
+            bad.append("modulation_amp / gamma_mod_amp only act on a harmonic trap; "
+                       "for a lattice use lattice_mod_amp")
+        if not 0.0 <= self.lattice_mod_amp <= 1.0:
+            bad.append(f"lattice_mod_amp must be in [0, 1] (the depth cannot go "
+                       f"negative), got {self.lattice_mod_amp}")
+        if self.lattice_mod_amp and (self.trap_kind != "lattice" or self.lattice_mod_freq <= 0):
+            bad.append("lattice_mod_amp needs trap_kind='lattice' and lattice_mod_freq > 0")
+        if self.seed_amp < 0:
+            bad.append(f"seed_amp must be >= 0, got {self.seed_amp}")
+        if self.seed_kmax is not None and self.seed_kmax <= 0:
+            bad.append(f"seed_kmax must be positive or None, got {self.seed_kmax}")
         if self.trap_kind == "box":
             for nm in ("box_L_perp", "box_L_z", "box_height"):
                 if getattr(self, nm) <= 0:
@@ -349,10 +368,17 @@ class SimulationConfig:
                          f"d = {self.lattice_spacing*1e6:.4g} um, s = {self.lattice_depth:g} E_R, "
                          f"E_R = {E_R:.3g} hbar*omega, "
                          f"{2*self.up/self.lattice_spacing:.0f} sites"))
+            if self.lattice_mod_amp:
+                L.append(row("lattice depth drive", self.lattice_mod_amp, "",
+                             f"s(t) = s (1 + A sin(w t)), w = {self.lattice_mod_freq:.4g} omega"))
+        if self.seed_amp:
+            L.append(row("seed noise", self.seed_amp, "",
+                         f"rms, |k| < {self.seed_kmax or self.cutoff_kc or 0:.3g} m^-1, "
+                         f"rng {self.seed_rng}"))
         if self.modulation_amp:
             L.append(row("modulation", self.modulation_amp, "",
                             f"at {self.modulation_freq:.4g} (unitless)"))
-        else:
+        elif self.trap_kind == "harmonic" and not self.gamma_mod_amp:
             L.append(row("modulation", "off", "", "-> static trap, V built once"))
 
         L.append("\nImaginary time")

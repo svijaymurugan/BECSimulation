@@ -18,7 +18,7 @@ class Recorder:
     them at the end). This applies the same fix to the energies.
     """
 
-    def __init__(self, term_names, measure_every=1, frame_stride=10, dt=None, track_modes=False, track_waist=False, grid=None, track_frames=True, probe_indices=None):
+    def __init__(self, term_names, measure_every=1, frame_stride=10, dt=None, track_modes=False, track_waist=False, grid=None, track_frames=True, probe_indices=None, kspace_masks=None):
         self.columns = ["kinetic", "potential", *term_names, "total"]
         self.track_modes = track_modes
         self.measure_every, self.track_frames = measure_every, track_frames
@@ -28,6 +28,10 @@ class Recorder:
         self.frame_stride = frame_stride
         self._frame_calls = 0
         self._kx, self._kz = [], []
+        # {name: 0/1 float tensor on the grid}: the fraction of |psi_k|^2 inside
+        # each mask, every measurement (e.g. the condensate fraction at k = 0)
+        self.kspace_masks = dict(kspace_masks or {})
+        self._kfrac = []
         self._waist = []
         self.track_waist = track_waist
         self._grid = grid
@@ -49,6 +53,19 @@ class Recorder:
             return
         self._kx.append(torch.fft.fftshift(torch.abs(psi_k[:, 0, 0])).detach())
         self._kz.append(torch.fft.fftshift(torch.abs(psi_k[0, 0, :])).detach())
+
+    def record_kspace(self, psi_k):
+        if not self.kspace_masks:
+            return
+        p = torch.abs(psi_k)**2
+        tot = p.sum()
+        self._kfrac.append(torch.stack([(p * m).sum() / tot
+                                        for m in self.kspace_masks.values()]).detach())
+
+    def kspace_fractions(self):
+        if not self._kfrac:
+            return None
+        return torch.stack(self._kfrac).cpu().numpy()
 
     def record_waist(self, psi):
         if not self.track_waist:

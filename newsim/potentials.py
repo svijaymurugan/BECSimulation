@@ -51,6 +51,22 @@ class ModulatedHarmonicTrap(Potential):
     def __call__(self, t):
         return self.inner(t) * (1.0 + self.amp * math.sin(self.freq * t))**2
 
+class DepthModulated(Potential):
+    """V(t) = (1 + A sin(w t)) V_inner: the depth (beam intensity) of a lattice
+    driven sinusoidally. Linear in A, unlike ModulatedHarmonicTrap, which
+    squares the factor because it modulates a trap FREQUENCY."""
+
+    def __init__(self, inner: Potential, amp: float, freq: float):
+        self.inner, self.amp, self.freq = inner, amp, freq
+
+    @property
+    def is_static(self) -> bool:
+        return self.amp == 0.0 and self.inner.is_static
+
+    def __call__(self, t):
+        return self.inner(t) * (1.0 + self.amp * math.sin(self.freq * t))
+
+
 class BoxPotential(Potential):
     """Smooth-walled rectangular box, optionally squeezed in time.
 
@@ -154,7 +170,8 @@ def make_potential(cfg, grid, gamma=None, *, stage="real") -> Potential:
     """Build the trap for one stage of the simulation.
 
     stage="imag": the ground-state search. Uses imag_gamma and drops EVERY time
-        dependence (trap modulation, gamma modulation, box squeeze): those are
+        dependence (trap modulation, gamma modulation, box squeeze, lattice
+        depth modulation): those are
         real-time drives, and none of them is in the ground-state cache key.
     stage="real": uses gamma and applies the drives.
 
@@ -169,8 +186,11 @@ def make_potential(cfg, grid, gamma=None, *, stage="real") -> Potential:
     if cfg.trap_kind == "none":
         return ZeroPotential(grid)
     if cfg.trap_kind == "lattice":
-        return OpticalLattice(grid, cfg.lattice_depth, cfg.lattice_spacing / cfg.l,
-                              cfg.lattice_axes)
+        lat = OpticalLattice(grid, cfg.lattice_depth, cfg.lattice_spacing / cfg.l,
+                             cfg.lattice_axes)
+        if cfg.lattice_mod_amp == 0.0 or imag:
+            return lat
+        return DepthModulated(lat, cfg.lattice_mod_amp, cfg.lattice_mod_freq)
     if cfg.trap_kind == "box":
         ramp = None
         if cfg.box_squeeze != "none" and not imag:

@@ -353,3 +353,66 @@ def test_ground_state_cache_roundtrip_and_recovery(tmp_path):
     assert any("recomputing" in str(x.message) for x in w)
     assert torch.allclose(psi2, psi)
     storage.load_ground_state(path, cfg, "cpu")         # rewritten and readable
+
+
+def test_depletion_matches_known_limits():
+    """s-wave limit (8/3 sqrt(pi)) sqrt(n a^3); leading order beta^2 Lam^3 /
+    (480 pi^2 n) at small beta (the note, Eq. 8); unstable flagged above beta = 1."""
+    from newsim.depletion import depletion, max_a02
+    m, a0, n = 1.9e-25, 2e-9, 1.891e20
+    d0 = depletion(n, a0, 0.0, m, 1e8)
+    assert abs(d0["nex_over_n"] / d0["swave"] - 1) < 1e-3
+    a02, Lam = 1.3e-24, 1e8
+    d = depletion(n, a0, a02, m, Lam)
+    lead = d["beta"]**2 * Lam**3 / (480 * math.pi**2 * n)
+    assert abs((d["nex_over_n"] - d0["nex_over_n"]) / lead - 1) < 0.03
+    assert not d["unstable"] and depletion(n, a0, 1e-22, m, 5e6)["unstable"]
+    a = max_a02(n, a0, m, 1e8, 0.01)
+    assert abs(depletion(n, a0, a, m, 1e8)["nex_over_n"] - 0.01) < 1e-4
+
+
+def test_lattice_depth_modulation():
+    """V(t) = (1 + A sin(w t)) V_lattice in real time; static in imaginary time;
+    trap modulation on a lattice is refused rather than silently ignored."""
+    cfg = small(up=4.2e-6, trap_kind="lattice", lattice_spacing=0.84e-6,
+                lattice_depth=2.0, lattice_mod_amp=0.5, lattice_mod_freq=3.0)
+    grid = Grid(cfg, "cpu")
+    V0 = make_potential(cfg, grid, stage="imag")
+    V = make_potential(cfg, grid, stage="real")
+    assert V0.is_static and not V.is_static
+    t = 0.37
+    assert torch.allclose(V(t), V0(0) * (1 + 0.5 * math.sin(3.0 * t)))
+    for bad in (dict(lattice_mod_amp=1.5), dict(modulation_amp=0.1, modulation_freq=1.0)):
+        try:
+            replace(cfg, **bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"{bad} was accepted")
+
+
+def test_seed_noise_is_deterministic_and_band_limited():
+    from newsim.studies.common import seed_noise, seeded, control_of
+    cfg = small(include_g0=True, seed_amp=1e-3, seed_kmax=2e6, seed_rng=3, a02=1e-24)
+    grid = Grid(cfg, "cpu")
+    eta = seed_noise(cfg, grid)
+    assert torch.equal(eta, seed_noise(control_of(cfg), grid))      # same noise in the control
+    assert abs((torch.sum(torch.abs(eta)**2) * grid.dV).item() - 1e-6) < 1e-12
+    eta_k = torch.fft.fftn(eta)
+    assert torch.abs(eta_k[grid.K2.expand(grid.shape) > (2e6 * cfg.l)**2]).max() < 1e-12
+    psi = seeded(cfg, grid, grid.gaussian())
+    assert abs(grid.unitless_norm(psi).item() - 1) < 1e-12
+
+
+def test_kspace_fractions_recorded():
+    """A uniform periodic gas sits entirely at k = 0; the recorder sees it."""
+    from newsim.studies.common import kspace_masks
+    cfg = small(include_g0=True, trap_kind="none", up=4.2e-6, time_steps=20)
+    grid, ev, _ = build(cfg)
+    rec = Recorder([t.name for t in ev.terms], track_modes=False,
+                   kspace_masks=kspace_masks(cfg, grid))
+    ev.recorder = rec
+    psi = torch.ones(grid.shape, dtype=grid.complex_dtype)
+    psi = psi / torch.sqrt(grid.unitless_norm(psi))
+    ev.run(psi)
+    f = rec.kspace_fractions()
+    assert f.shape[1] == 1 and np.allclose(f[:, 0], 1.0, atol=1e-12)

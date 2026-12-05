@@ -147,6 +147,11 @@ def save_run(directory, cfg, grid, recorder, *, description="",
         arrays['frame_times'] = recorder.frame_times().astype(np.float32)
 
     
+    kf = recorder.kspace_fractions()
+    if kf is not None:
+        arrays["kspace_fractions"] = kf                         # (samples, masks), float64
+        arrays["kspace_names"] = np.array(list(recorder.kspace_masks))
+
     probes = recorder.probes()
     if probes is not None:
         arrays["probes"] = probes                              # complex128, full precision
