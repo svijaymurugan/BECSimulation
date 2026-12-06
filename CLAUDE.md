@@ -25,6 +25,10 @@ ground state (g2 on / off) instead of quenching g2 — use it when beta < 1 and 
 quench transient would be as large as the g2 effect. `seed_amp` adds the same
 band-limited noise to both runs' psi_0 (a stand-in for quantum fluctuations,
 so an instability needs ~12 e-folds, not ~35 from round-off).
+`g2_mod_amp`/`g2_mod_freq` drive a02(t) = a02 (1 + A sin(w t)) in real time
+(ITE and the control see no drive). At beta < 1 this is the one drive whose
+instability exists only because of g2: Mathieu pumping at W = 2 w_B(k), rate
+eps^2 A beta |P2| / (4 w_B), fastest for k || z (`studies/g2_modulated.py`).
 The package uses relative imports; install with `pip install -e .` (the old
 notebooks that `%cd newsim` and import flat modules no longer work).
 Notebooks are thin drivers that clone the repo and call `main()`; they must

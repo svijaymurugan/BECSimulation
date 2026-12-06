@@ -416,3 +416,24 @@ def test_kspace_fractions_recorded():
     ev.run(psi)
     f = rec.kspace_fractions()
     assert f.shape[1] == 1 and np.allclose(f[:, 0], 1.0, atol=1e-12)
+
+
+def test_g2_modulation():
+    """a02(t) = a02 (1 + A sin(w t)) scales the g2 field in real time only; the
+    control has no drive; a drive without g2, or A outside [0, 1], is refused."""
+    from newsim.studies.common import control_of
+    cfg = small(include_g0=True, include_g2=True, a02=1e-24, g2_mod_amp=0.5, g2_mod_freq=3.0)
+    grid = Grid(cfg, "cpu")
+    cut = make_cutoff(cfg, grid)
+    psi = grid.gaussian()
+    (_, g2_imag), (_, g2_real) = (make_terms(cfg, grid, cut, stage=s) for s in ("imag", "real"))
+    assert g2_imag.is_static and not g2_real.is_static
+    t = 0.37
+    assert torch.allclose(g2_real.field(psi, t), g2_imag.field(psi) * (1 + 0.5 * math.sin(3.0 * t)))
+    assert len(make_terms(control_of(cfg), grid, cut)) == 1
+    for bad in (dict(g2_mod_amp=1.5), dict(a02=0.0), dict(g2_mod_freq=0.0)):
+        try:
+            replace(cfg, **bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"{bad} was accepted")

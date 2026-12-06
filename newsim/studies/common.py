@@ -54,7 +54,7 @@ def timing(ev_time, dtau, omega) -> dict:
 
 def control_of(cfg):
     """The paired control: identical except the g2 term is absent."""
-    return replace(cfg, a02=0.0, a02_initial=0.0, g2_ramp="none")
+    return replace(cfg, a02=0.0, a02_initial=0.0, g2_ramp="none", g2_mod_amp=0.0)
 
 
 # ---------------- predictions ----------------

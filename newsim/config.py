@@ -60,6 +60,8 @@ class SimulationConfig:
     g2_ramp_start: float = 0.0     # s, hold time before the ramp begins
     g2_ramp_time: float = 0.0      # s, duration (time constant for "exponential")
     a02_initial: float = 0.0       # m^3, a02 before the ramp (0 = g2 off)
+    g2_mod_amp: float = 0.0        # a02(t) = a02 (1 + A sin(w t)), 0 <= A <= 1 (real time only)
+    g2_mod_freq: float = 0.0       # w, units of omega
 
     # --- g0 quench/ramp (real time only; the ground state always uses full g0) ---
     g0_ramp: str = "none"          # one of ramps.RAMP_KINDS
@@ -262,6 +264,11 @@ class SimulationConfig:
                        f"negative), got {self.lattice_mod_amp}")
         if self.lattice_mod_amp and (self.trap_kind != "lattice" or self.lattice_mod_freq <= 0):
             bad.append("lattice_mod_amp needs trap_kind='lattice' and lattice_mod_freq > 0")
+        if not 0.0 <= self.g2_mod_amp <= 1.0:
+            bad.append(f"g2_mod_amp must be in [0, 1] (a02 keeps its sign), "
+                       f"got {self.g2_mod_amp}")
+        if self.g2_mod_amp and (self.g2_mod_freq <= 0 or not (self.include_g2 and self.a02 != 0)):
+            bad.append("g2_mod_amp needs g2_mod_freq > 0 and the g2 term on (a02 != 0)")
         if self.seed_amp < 0:
             bad.append(f"seed_amp must be >= 0, got {self.seed_amp}")
         if self.seed_kmax is not None and self.seed_kmax <= 0:
@@ -398,6 +405,9 @@ class SimulationConfig:
                          f"a02 {self.a02_initial:.3g} -> {self.a02:.3g} m^3, "
                          f"start {self.g2_ramp_start * 1e3:.3g} ms, "
                          f"duration {self.g2_ramp_time * 1e3:.3g} ms"))
+        if self.g2_mod_amp:
+            L.append(row("g2 drive", self.g2_mod_amp, "",
+                         f"a02(t) = a02 (1 + A sin(w t)), w = {self.g2_mod_freq:.4g} omega"))
         if self.g0_ramp != "none":
             L.append(row("g0 quench", self.g0_ramp, "",
                          f"1 -> {self.g0_final:g} at {self.g0_ramp_start * 1e3:g} ms"))

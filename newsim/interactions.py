@@ -6,6 +6,7 @@ coupling depend on time. Adding a new interaction means writing one class.
 """
 from __future__ import annotations
 
+import math
 from abc import ABC, abstractmethod
 
 import torch
@@ -97,12 +98,34 @@ class RampedTerm(InteractionTerm):
         return self.inner.energy(field, density, dV)
 
 
+class ModulatedTerm(InteractionTerm):
+    """Scales another term by (1 + A sin(w t)): a coupling driven sinusoidally
+    (for g2, a02(t) = a02 (1 + A sin(w t))). Keeps the inner term's name."""
+
+    def __init__(self, inner: InteractionTerm, amp: float, freq: float):
+        self.inner, self.amp, self.freq = inner, amp, freq
+        self.name = inner.name
+
+    @property
+    def is_static(self) -> bool:
+        return self.amp == 0.0 and self.inner.is_static
+
+    def scale(self, t: float) -> float:
+        return 1.0 + self.amp * math.sin(self.freq * t)
+
+    def field(self, psi, t=0.0):
+        return self.scale(t) * self.inner.field(psi, t)
+
+    def energy(self, field, density, dV):
+        return self.inner.energy(field, density, dV)
+
+
 def make_terms(cfg, grid, cutoff, *, stage="real") -> list[InteractionTerm]:
     """Build the active terms for one stage of the simulation.
 
     stage="imag": the ground-state search. g0 is always at full strength (the
         quench happens in real time); a ramped g2 is held at its INITIAL value,
-        and left out entirely if that is zero.
+        and left out entirely if that is zero. The g2 drive (g2_mod_amp) is off.
     stage="real": ramps and quenches applied.
 
     ORDER MATTERS for bit-exact reproduction: contact before quadrupole.
@@ -127,11 +150,16 @@ def make_terms(cfg, grid, cutoff, *, stage="real") -> list[InteractionTerm]:
         g2 = QuadrupoleTerm(cfg.G2, grid, cutoff)
         f0 = cfg.a02_initial / cfg.a02
         if cfg.g2_ramp == "none":
-            terms.append(g2)
+            pass
         elif stage == "real":
-            terms.append(RampedTerm(g2, Ramp.from_config(cfg),
-                                    initial=f0, final=1.0))
+            g2 = RampedTerm(g2, Ramp.from_config(cfg), initial=f0, final=1.0)
         elif f0 != 0.0:
-            terms.append(RampedTerm(g2, None, initial=f0))
+            g2 = RampedTerm(g2, None, initial=f0)
+        else:
+            g2 = None                          # ITE before a ramp from zero: no g2
+        if g2 is not None and stage == "real" and cfg.g2_mod_amp:
+            g2 = ModulatedTerm(g2, cfg.g2_mod_amp, cfg.g2_mod_freq)   # real-time drive only
+        if g2 is not None:
+            terms.append(g2)
 
     return terms
