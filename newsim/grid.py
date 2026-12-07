@@ -27,7 +27,8 @@ class Grid:
 
         # --- real space, in metres (kept on the CPU; only used to build psi_0) ---
         self.x = torch.linspace(-up, up, N  + 1, dtype=self.real_dtype)[:-1]
-        self.z = torch.linspace(-up, up, nz + 1, dtype=self.real_dtype)[:-1]
+        upz = cfg.half_z
+        self.z = torch.linspace(-upz, upz, nz + 1, dtype=self.real_dtype)[:-1]
         self.dx = (self.x[1] - self.x[0]).item()
         self.dz = (self.z[1] - self.z[0]).item()
 
@@ -47,7 +48,7 @@ class Grid:
         self.ky3 = kx.to(self.device).view(1, -1, 1)
         self.kz3 = kz.to(self.device).view(1, 1, -1)
         self.K2  = self.kx3**2 + self.ky3**2 + self.kz3**2      # one N^3 array
-        self.kmax = torch.pi / self.dx
+        self.kmax = torch.pi / max(self.dx, self.dz)       # the lower Nyquist
 
         # --- volume elements ---
         self.dV    = self.dxu**2 * self.dzu    # unitless

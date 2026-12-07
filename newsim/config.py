@@ -28,6 +28,10 @@ class SimulationConfig:
 
     # --- geometry ---
     Nz: int | None = None          # grid points along z; None means "same as N"
+    up_z: float | None = None      # half box length along z, m; None means "same as up"
+    absorb_width: float = 0.0      # m: absorbing layer at the x and y faces (real time only; 0 = none)
+    absorb_width_z: float | None = None  # m: at the z faces (None = absorb_width)
+    absorb_rate: float = 0.0       # peak damping rate in the layer, units of omega
     sigma: float = 10e-6           # width of the Gaussian ansatz, m
     y_scale: float = 1.0
     z_scale: float = 1.0
@@ -100,6 +104,8 @@ class SimulationConfig:
     seed_amp: float = 0.0          # rms of the added noise: its norm is seed_amp**2 of psi's
     seed_kmax: float | None = None # m^-1: noise only at |k| < seed_kmax (None = cutoff_kc)
     seed_rng: int = 0              # RNG seed, so a run and its control get the same noise
+    kspace_band: tuple | None = None  # (kmin, kmax) m^-1: also record the share of atoms in
+                                      # this |k| shell, all of it and the parts along / across z
 
     @property
     def nz(self) -> int:
@@ -144,6 +150,11 @@ class SimulationConfig:
         return max(1, round(self.time_steps * self.plot_fraction))
 
     @property
+    def half_z(self) -> float:
+        """Half box length along z, m."""
+        return self.up if self.up_z is None else self.up_z
+
+    @property
     def unitless_up(self) -> float:
         """Half box length in units of the oscillator length."""
         return self.up / self.l
@@ -165,9 +176,10 @@ class SimulationConfig:
 
     @property
     def tf_radius(self) -> float:
-        """Thomas-Fermi radius estimate (m): R/l = (15 G0 / 4 pi)^(1/5).
-        Isotropic trap, contact term only - an estimate for sizing the box."""
-        return self.l * (15 * self.G0 / (4 * math.pi))**0.2
+        """Thomas-Fermi radius estimate (m) in x and y: R/l = (15 G0 gamma / 4 pi)^(1/5),
+        gamma = imag_gamma (the ground state's trap); along z it is R / gamma.
+        Contact term only - an estimate for sizing the box."""
+        return self.l * (15 * self.G0 * self.imag_gamma / (4 * math.pi))**0.2
 
     # ---------- validation: runs at construction, before anything is used ----------
     def __post_init__(self):
@@ -178,6 +190,17 @@ class SimulationConfig:
             if not isinstance(v, int) or v <= 0:
                 bad.append(f"{name} must be a positive int, got {v!r}")
 
+        if self.up_z is not None and self.up_z <= 0:
+            bad.append(f"up_z must be positive or None, got {self.up_z}")
+        if self.up_z is not None and self.trap_kind == "lattice":
+            bad.append("up_z is not supported with a lattice (the site count is checked on up)")
+        wz = self.absorb_width if self.absorb_width_z is None else self.absorb_width_z
+        if (self.absorb_width or wz) and self.absorb_rate <= 0:
+            bad.append("an absorbing layer needs absorb_rate > 0")
+        if not (0 <= self.absorb_width < self.up and 0 <= wz < self.half_z):
+            bad.append("absorbing layers must be >= 0 and thinner than the half box")
+        if (self.absorb_width or wz) and self.trap_kind in ("none", "lattice"):
+            bad.append("an absorbing layer would eat a gas that fills the periodic cell")
         if self.Nz is not None and (not isinstance(self.Nz, int) or self.Nz <= 0):
             bad.append(f"Nz must be a positive int or None, got {self.Nz!r}")
 
@@ -269,6 +292,9 @@ class SimulationConfig:
                        f"got {self.g2_mod_amp}")
         if self.g2_mod_amp and (self.g2_mod_freq <= 0 or not (self.include_g2 and self.a02 != 0)):
             bad.append("g2_mod_amp needs g2_mod_freq > 0 and the g2 term on (a02 != 0)")
+        if self.kspace_band is not None and not (len(self.kspace_band) == 2
+                                                 and 0 < self.kspace_band[0] < self.kspace_band[1]):
+            bad.append(f"kspace_band must be (kmin, kmax) with 0 < kmin < kmax, got {self.kspace_band}")
         if self.seed_amp < 0:
             bad.append(f"seed_amp must be >= 0, got {self.seed_amp}")
         if self.seed_kmax is not None and self.seed_kmax <= 0:
@@ -299,6 +325,8 @@ class SimulationConfig:
         payload = {k: getattr(self, k) for k in self.GROUND_STATE_FIELDS}
         payload["N"]  = self.N
         payload["nz"] = self.nz          # RESOLVED, not the Nz shorthand
+        if self.up_z is not None:        # only when set, so existing cache keys are unchanged
+            payload["up_z"] = self.up_z
         if self.trap_kind != "harmonic":
             payload["box"] = (self.trap_kind, self.box_L_perp, self.box_L_z,
                               self.box_height, self.box_width)
@@ -356,6 +384,9 @@ class SimulationConfig:
         L.append(row("points (N, N, nz)", f"{self.N} x {self.N} x {self.nz}"))
         L.append(row("half box", self.up * 1e6, "um",
                         f"= {self.up / self.l:.2f} l"))
+        if self.up_z is not None:
+            L.append(row("half box along z", self.up_z * 1e6, "um",
+                         f"= {self.up_z / self.l:.2f} l, dz = {2*self.up_z/self.nz/self.l:.3f} l"))
         dx = 2 * self.up / self.N / self.l
         L.append(row("spacing dx", dx, "l",
                         "OK" if dx < 0.5 else "COARSE - resolves poorly"))
@@ -378,6 +409,10 @@ class SimulationConfig:
             if self.lattice_mod_amp:
                 L.append(row("lattice depth drive", self.lattice_mod_amp, "",
                              f"s(t) = s (1 + A sin(w t)), w = {self.lattice_mod_freq:.4g} omega"))
+        if self.absorb_rate:
+            wz = self.absorb_width if self.absorb_width_z is None else self.absorb_width_z
+            L.append(row("absorbing layer", self.absorb_rate, "omega",
+                         f"widths {self.absorb_width*1e6:g} um (x, y), {wz*1e6:g} um (z)"))
         if self.seed_amp:
             L.append(row("seed noise", self.seed_amp, "",
                          f"rms, |k| < {self.seed_kmax or self.cutoff_kc or 0:.3g} m^-1, "
@@ -452,6 +487,7 @@ def parameters_markdown(cfg) -> str:
         "up":     "half box length (m)",
         "N":      "grid points along x and y",
         "Nz":     "grid points along z; None means same as N",
+        "up_z":   "half box length along z (m); None means same as up",
         "sigma" : "width of the Gaussian ansatz (m)",
         "y_scale": "scale factor for y axis",
         "z_scale": "scale factor for z axis",

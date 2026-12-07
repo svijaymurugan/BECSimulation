@@ -32,6 +32,7 @@ class Recorder:
         # each mask, every measurement (e.g. the condensate fraction at k = 0)
         self.kspace_masks = dict(kspace_masks or {})
         self._kfrac = []
+        self._knorm = []
         self._waist = []
         self.track_waist = track_waist
         self._grid = grid
@@ -59,6 +60,7 @@ class Recorder:
             return
         p = torch.abs(psi_k)**2
         tot = p.sum()
+        self._knorm.append(tot.detach())
         self._kfrac.append(torch.stack([(p * m).sum() / tot
                                         for m in self.kspace_masks.values()]).detach())
 
@@ -66,6 +68,13 @@ class Recorder:
         if not self._kfrac:
             return None
         return torch.stack(self._kfrac).cpu().numpy()
+
+    def relative_norms(self):
+        """Norm at each k-space sample relative to the first (1 unless atoms are absorbed)."""
+        if not self._knorm:
+            return None
+        n = torch.stack(self._knorm).cpu().numpy()
+        return n / n[0]
 
     def record_waist(self, psi):
         if not self.track_waist:

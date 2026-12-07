@@ -189,9 +189,18 @@ class Evolution(ABC):
         return psi * torch.exp(self.clip(self.phase * total * half))
 
 class RealTimeEvolution(Evolution):
-    """Unitary evolution. Everything the base class does by default is correct."""
+    """Unitary evolution. Everything the base class does by default is correct,
+    except with an absorbing layer (absorber = a real mask <= 1, multiplied in
+    after every step), which removes atoms at the box faces on purpose."""
 
     phase = -1j          # a plain class attribute satisfies the abstract property
+
+    def __init__(self, *args, absorber=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.absorber = absorber
+
+    def after_step(self, psi, i):
+        return psi if self.absorber is None else psi * self.absorber
 
 
 class ImaginaryTimeEvolution(Evolution):

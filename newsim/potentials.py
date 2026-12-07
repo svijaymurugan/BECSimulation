@@ -206,3 +206,29 @@ def make_potential(cfg, grid, gamma=None, *, stage="real") -> Potential:
     if cfg.modulation_amp == 0.0 or imag:
         return trap
     return ModulatedHarmonicTrap(trap, cfg.modulation_amp, cfg.modulation_freq)
+
+
+def absorber_mask(cfg, grid, dtau):
+    """exp(-rate * dtau * (s_x + s_y + s_z)) on the grid, or None without an absorber.
+
+    s rises as sin^2 from 0 at the inner edge of each face's layer to 1 at the
+    box edge: smooth over several wavelengths of the fast waves, so they are
+    absorbed rather than reflected. Applied once per real-time step (an
+    imaginary potential -i rate s), it removes atoms that leave the cloud so a
+    periodic box does not send them back in. Real time only.
+    """
+    if not cfg.absorb_rate:
+        return None
+    wz = cfg.absorb_width if cfg.absorb_width_z is None else cfg.absorb_width_z
+
+    def ramp(u, half, w):            # u, half, w in units of l
+        if w <= 0:
+            return torch.zeros_like(u)
+        d = torch.clamp((torch.abs(u) - (half - w)) / w, 0.0, 1.0)
+        return torch.sin(0.5 * math.pi * d)**2
+
+    l = cfg.l
+    s = (ramp(grid.ux3, cfg.up / l, cfg.absorb_width / l)
+         + ramp(grid.uy3, cfg.up / l, cfg.absorb_width / l)
+         + ramp(grid.uz3, cfg.half_z / l, wz / l))
+    return torch.exp(-cfg.absorb_rate * dtau * s)

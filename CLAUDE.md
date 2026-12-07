@@ -29,6 +29,12 @@ so an instability needs ~12 e-folds, not ~35 from round-off).
 (ITE and the control see no drive). At beta < 1 this is the one drive whose
 instability exists only because of g2: Mathieu pumping at W = 2 w_B(k), rate
 eps^2 A beta |P2| / (4 w_B), fastest for k || z (`studies/g2_modulated.py`).
+In a trap the pumped waves (v_g ~ k) leave the cloud: measured growth ~
+Gamma - v_g/R, so the cloud must be long along z (`g2_modulated_trap.py`: a
+cigar, R_z = 50 um). That study uses `up_z`/`Nz` (a longer box along z) and an
+absorbing layer (`absorb_width[_z]`, `absorb_rate`; real time only) so a
+periodic box does not send escaping waves back in; `norms` in run.npz records
+the norm it removes.
 The package uses relative imports; install with `pip install -e .` (the old
 notebooks that `%cd newsim` and import flat modules no longer work).
 Notebooks are thin drivers that clone the repo and call `main()`; they must

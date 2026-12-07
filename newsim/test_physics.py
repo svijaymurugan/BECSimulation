@@ -437,3 +437,28 @@ def test_g2_modulation():
         except ValueError:
             continue
         raise AssertionError(f"{bad} was accepted")
+
+
+def test_up_z_and_absorber():
+    """up_z stretches only the z axis; the absorbing layer is 1 inside, < 1 at the
+    faces, only in real time, and leaves the old ground-state keys unchanged."""
+    from newsim.potentials import absorber_mask
+    cfg = small()
+    assert replace(cfg, up_z=None).ground_state_key() == cfg.ground_state_key()
+    long = replace(cfg, up_z=2 * cfg.up, Nz=2 * cfg.N)
+    g = Grid(long, "cpu")
+    assert abs(g.dz - g.dx) < 1e-12 and abs(g.z[0].item() + 2 * cfg.up) < 1e-15
+    assert long.ground_state_key() != replace(long, up_z=None).ground_state_key()
+    ab = replace(long, absorb_width=1e-6, absorb_width_z=2e-6, absorb_rate=50.0)
+    assert absorber_mask(long, g, 0.01) is None
+    mask = absorber_mask(ab, g, 0.01)
+    N, nz = cfg.N, 2 * cfg.N
+    assert mask[N // 2, N // 2, nz // 2] == 1.0          # centre untouched
+    assert mask[0, N // 2, nz // 2] < 1.0 and mask[N // 2, N // 2, 0] < 1.0
+    assert ab.ground_state_key() == long.ground_state_key()
+    for bad in (dict(absorb_rate=0.0), dict(absorb_width=cfg.up)):
+        try:
+            replace(ab, **bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"{bad} was accepted")

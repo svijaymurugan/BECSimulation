@@ -151,6 +151,7 @@ def save_run(directory, cfg, grid, recorder, *, description="",
     if kf is not None:
         arrays["kspace_fractions"] = kf                         # (samples, masks), float64
         arrays["kspace_names"] = np.array(list(recorder.kspace_masks))
+        arrays["norms"] = recorder.relative_norms()             # < 1 only with an absorber
 
     probes = recorder.probes()
     if probes is not None:

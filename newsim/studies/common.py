@@ -33,7 +33,7 @@ from ..diagnostics import NormMonitor, Recorder
 from ..evolution import ImaginaryTimeEvolution, RealTimeEvolution
 from ..grid import Grid
 from ..interactions import make_terms
-from ..potentials import make_potential
+from ..potentials import absorber_mask, make_potential
 
 COARSE_ITE_DTAU = 5e-3      # first ITE stage; the fine stage uses cfg.imag_dtau
 FRAMES_PER_RUN = 150        # ~10 s of GIF at 15 fps
@@ -67,7 +67,7 @@ def tf_peak_density(cfg) -> float:
 
 def mean_density(cfg) -> float:
     """Mean density of a gas filling the whole periodic box (unitless)."""
-    return 1.0 / (2 * cfg.up / cfg.l)**3
+    return 1.0 / ((2 * cfg.up / cfg.l)**2 * (2 * cfg.half_z / cfg.l))
 
 
 def instability(cfg, rho) -> dict:
@@ -227,14 +227,27 @@ def kspace_masks(cfg, grid):
     measurement. In a periodic cell the condensate sits at k = 0 (plus, with a
     lattice, its harmonics k = n G along the lattice axes), so 1 minus these is
     the GPE's non-condensate fraction: atoms the dynamics moved elsewhere.
-    Not meaningful in a harmonic trap, where the condensate is spread over k."""
+    Not meaningful in a harmonic trap, where the condensate is spread over k.
+
+    cfg.kspace_band = (kmin, kmax) adds, for any trap, the share in that |k|
+    shell: "band", and its parts within ~25 deg of the z axis ("band_z",
+    |cos| > 0.9) and within ~17 deg of the xy plane ("band_perp", |cos| < 0.3)."""
+    masks = {}
+    if cfg.kspace_band is not None:
+        K = torch.sqrt(grid.kx3**2 + grid.ky3**2 + grid.kz3**2) / cfg.l   # m^-1
+        kmin, kmax = cfg.kspace_band
+        band = (K >= kmin) & (K <= kmax)
+        cos2 = (grid.kz3 / cfg.l)**2 / torch.clamp(K**2, min=1e-30)
+        masks["band"] = band.to(grid.real_dtype)
+        masks["band_z"] = (band & (cos2 > 0.81)).to(grid.real_dtype)
+        masks["band_perp"] = (band & (cos2 < 0.09)).to(grid.real_dtype)
     if cfg.trap_kind not in ("none", "lattice"):
-        return {}
-    L = 2 * cfg.up / cfg.l                                  # box side, units of l
-    idx = [torch.round(k * L / (2 * math.pi)).to(torch.int64)
-           for k in (grid.kx3, grid.ky3, grid.kz3)]         # integer mode numbers
+        return masks
+    L = [2 * cfg.up / cfg.l] * 2 + [2 * cfg.half_z / cfg.l]  # box sides, units of l
+    idx = [torch.round(k * Li / (2 * math.pi)).to(torch.int64)
+           for k, Li in zip((grid.kx3, grid.ky3, grid.kz3), L)]   # integer mode numbers
     zero = (idx[0] == 0) & (idx[1] == 0) & (idx[2] == 0)
-    masks = {"k0": zero.to(grid.real_dtype)}
+    masks = {"k0": zero.to(grid.real_dtype), **masks}
     if cfg.trap_kind == "lattice":
         sites = round(2 * cfg.up / cfg.lattice_spacing)
         on = torch.ones((1, 1, 1), dtype=torch.bool, device=grid.device)
@@ -261,7 +274,9 @@ def run_one(cfg, grid, cutoff, psi0_cpu, run_dir, device, *, description=""):
                    track_waist=True, grid=grid, kspace_masks=kspace_masks(cfg, grid))
     rte = RealTimeEvolution(grid, make_potential(cfg, grid, stage="real"), terms,
                             dtau=cfg.dtau, max_steps=cfg.time_steps, recorder=rec,
-                            measure_every=measure_every, monitors=[NormMonitor(grid)])
+                            measure_every=measure_every,
+                            absorber=absorber_mask(cfg, grid, cfg.dtau),
+                            monitors=[] if cfg.absorb_rate else [NormMonitor(grid)])
     print(f"  [{run_dir.parent.name}/{run_dir.name}] a02 = {cfg.a02:.2e}, "
           f"{cfg.time_steps} steps, N = {cfg.N}, measure every {measure_every}, "
           f"frame every {frame_stride * measure_every} steps")
@@ -338,10 +353,11 @@ def run_pair(label, cfg, study_dir, gs_root, device, *, periodic=False, zoom=Non
 def smoke_version(cfg):
     """A tiny, fast version of cfg for testing the pipeline on a CPU."""
     N = 32
+    Nz = None if cfg.up_z is None else max(N, round(N * cfg.up_z / cfg.up))
     kmax = math.pi * N / (2 * cfg.up)
     kc = min(cfg.cutoff_kc or math.inf, 0.4 * kmax)
     sk = min(cfg.seed_kmax, kc) if cfg.seed_kmax else None
-    return replace(cfg, N=N, Nz=None, cutoff_kc=kc, seed_kmax=sk, ev_time=cfg.ev_time * 60 / cfg.time_steps,
+    return replace(cfg, N=N, Nz=Nz, cutoff_kc=kc, seed_kmax=sk, ev_time=cfg.ev_time * 60 / cfg.time_steps,
                    time_steps=60, tolerance=1e-6, imag_max_steps=5000)
 
 
