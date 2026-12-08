@@ -51,7 +51,7 @@ N0 = 1.891e20                      # centre density, m^-3 (the 40 Hz round trap'
 R_Z = 50e-6                        # axial TF half-length, m
 DT = 0.796e-6                      # s, the same physical step as the other g2 studies
 DTAU = DT * OMEGA
-T_RUN = 40e-3
+T_RUN = 60e-3
 K22 = 22 * 2 * math.pi / CELL      # the periodic cell's z22 wavelength, 0.38 um
 
 MU = N0 * 4 * math.pi * HBAR**2 * A0 / M          # TF chemical potential, J
@@ -90,7 +90,7 @@ def run(k):
     return replace(BASE, g2_mod_freq=W, kspace_band=(0.8 * k, 1.25 * k))
 
 
-RUNS = {"z22": run(K22)}
+RUNS = {"z22_60ms": run(K22)}
 
 DESCRIPTIONS = {k: (f"cigar trap (R_z = {R_Z*1e6:g} um), a02(t) = {c.a02:.3g} "
                     f"(1 + {c.g2_mod_amp:g} sin(W t)), W = {c.g2_mod_freq:.2f} omega")
