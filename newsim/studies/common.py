@@ -304,7 +304,7 @@ def make_gifs(pair_dir, *, zoom=None):
     written = []
     for tag, arrays in (("g2", a), ("ctl", b)):
         written += plotting.density_gifs(arrays, gif_dir, scale=GIF_SCALE, fps=GIF_FPS,
-                                         prefix=f"{tag}_",
+                                         prefix=f"{tag}_", zoom=zoom,
                                          title=f"{pair_dir.name} [{tag}]  ").values()
     for plane in ("xz", "xy"):
         written.append(plotting.difference_gif(a, b, gif_dir / f"diff_{plane}.gif",

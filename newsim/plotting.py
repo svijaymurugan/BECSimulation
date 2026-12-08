@@ -124,20 +124,45 @@ def _plane(arrays, plane):
 
 
 def density_gifs(arrays, out_dir, *, scale="power", fps=15, planes=("xy", "xz"),
-                 prefix="", title=""):
+                 prefix="", title="", zoom=None):
     """Column-density GIFs, one per plane, written to out_dir/<prefix>density_<plane>.gif.
-    Colour scale is fixed over the whole run so frames are comparable."""
+    Colour scale is fixed over the whole run so frames are comparable.
+
+    A plane more than 2.5x longer than wide (a cigar's xz) is drawn with its long
+    axis horizontal in a figure of matching shape, with >= 1 pixel per grid
+    point: squeezed into a square figure it becomes a sliver, and fine stripes
+    alias into a coarse moire. zoom (in l) also writes <prefix>density_<plane>_zoom.gif
+    of the central |h|, |v| < zoom, where stripes finer than the pixel pitch of
+    the full view can be seen."""
     out = Path(out_dir); out.mkdir(parents=True, exist_ok=True)
     paths = {}
     for plane in planes:
         if f"frames_{plane}" not in arrays:
             continue
         F, h, v = _plane(arrays, plane)
-        H, V = np.meshgrid(h, v, indexing="ij")
-        paths[f"gif_{plane}"] = animate_density(
-            F, H, V, _frame_times(arrays, len(F)), path=out / f"{prefix}density_{plane}.gif",
-            title=f"{title}{plane.upper()} column density",
-            x_label=f"{plane[0]}/l", y_label=f"{plane[1]}/l", fps=fps, scale=scale)
+        t = _frame_times(arrays, len(F))
+        views = [("", F, h, v)]
+        if zoom:
+            hi, vi = np.abs(h) < zoom, np.abs(v) < zoom
+            if not (hi.all() and vi.all()):
+                views.append(("_zoom", F[:, hi][:, :, vi], h[hi], v[vi]))
+        for suffix, Fv, hv, vv in views:
+            hl, vl = f"{plane[0]}/l", f"{plane[1]}/l"
+            ext_h, ext_v = np.ptp(hv), np.ptp(vv)
+            if ext_v > 2.5 * ext_h:                       # long axis horizontal
+                Fv, hv, vv, hl, vl = Fv.transpose(0, 2, 1), vv, hv, vl, hl
+                ext_h, ext_v = ext_v, ext_h
+            figsize, dpi = None, 100
+            if ext_h > 2.5 * ext_v:
+                width = 12.0
+                figsize = (width + 1.6, max(2.6, width * ext_v / ext_h + 1.6))
+                dpi = int(np.clip(np.ceil(len(hv) / (0.8 * width)), 100, 200))  # axes ~80% of width
+            H, V = np.meshgrid(hv, vv, indexing="ij")
+            paths[f"gif_{plane}{suffix}"] = animate_density(
+                Fv, H, V, t, path=out / f"{prefix}density_{plane}{suffix}.gif",
+                title=f"{title}{plane.upper()} column density"
+                      + (f"  (central |{plane[0]}|,|{plane[1]}| < {zoom:g} l)" if suffix else ""),
+                x_label=hl, y_label=vl, fps=fps, scale=scale, figsize=figsize, dpi=dpi)
     return paths
 
 
@@ -198,7 +223,7 @@ def save_set(figs: dict, directory, *, dpi=300, close=True):
 def animate_density(frames, xmesh, ymesh, times, *, path, title="",
                     x_label="x/l", y_label="y/l", fps=20, cmap="magma",
                     scale="linear", decades=3, clip_percentile=None,
-                    per_frame=False):
+                    per_frame=False, figsize=None, dpi=100):
     """Write a GIF from recorded density frames.
 
     scale: "linear" | "log" | "power"
@@ -223,13 +248,14 @@ def animate_density(frames, xmesh, ymesh, times, *, path, title="",
 
     norm = limits(frames)          # from the whole stack, unless per_frame
 
-    fig, ax = plt.subplots()
+    fig, ax = plt.subplots(figsize=figsize)
     im = ax.pcolormesh(xmesh, ymesh, frames[0], norm=norm, cmap=cmap,
                        shading="auto")
     ax.set_aspect("equal", "box")
     ax.set_xlabel(x_label); ax.set_ylabel(y_label)
     title_artist = ax.set_title("")
-    fig.colorbar(im, ax=ax, label="Column density")
+    fig.colorbar(im, ax=ax, label="Column density",
+                 **({} if figsize is None else dict(fraction=0.03, pad=0.02)))
     if title:
         fig.suptitle(title + ("  [per-frame scale]" if per_frame else ""))
 
@@ -241,6 +267,6 @@ def animate_density(frames, xmesh, ymesh, times, *, path, title="",
         return im, title_artist
 
     anim = FuncAnimation(fig, update, frames=len(frames), blit=False)
-    anim.save(path, writer="pillow", fps=fps)
+    anim.save(path, writer="pillow", fps=fps, dpi=dpi)
     plt.close(fig)
     return path
